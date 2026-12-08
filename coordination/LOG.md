@@ -1,5 +1,8 @@
 # 2 weeks — log (newest at the top)
 
+## 2026-11-11 12:30 — Audit (read-only)
+- Audit written to coordination/AUDIT-2026-11-11.md: daily updater failing nightly since 2026-10-25 (claude -p exits 1); site frozen at 37 promises; no other High/Med.
+
 ## 2026-10-23 04:23 — Standby 09 (daily updater + history backfill)
 - Daily updater `scripts/update_daily.py` (claude -p, search+fetch only, empty cwd, API key refused; page quote re-fetched and checked; only high-confidence verified PROMISES go live, everything else to gitignored `reference/review.json`). Laptop launchd job `com.purpledaddy.twoweeks.updater`, 02:30 daily; logs `~/Library/Logs/TwoWeeksUpdater/`. First real dry run found 6 (5 verified).
 - History backfill (2013-2016, 2020-2022, 2023-2026 researched by read-only subagents; `scripts/verify_backfill.py` checks every quote against the live page and needs a second source for the outcome): 7 items live (34 promises now), 22 in the review file (confidence medium or an outcome page that did not verify). 2017-2019 was not researched (the agent launch was refused by the safety check; not retried).
