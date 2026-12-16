@@ -1,5 +1,12 @@
 # 2 weeks — log (newest at the top)
 
+## 2026-12-16 08:50 — Lane F9 (audit fix A9-15, Jay's yes 12-16)
+- The daily job published any https page's "promise" once the quote's words appeared somewhere on it. Now it goes live alone only from a
+  named news outlet or tesla.com (also after redirects, not their forum or contributor pages), with the quote word for word, 8+ words, a
+  deadline in it, Musk or Tesla in or beside it, and the claim matching the page. The model's note is never published. Everything else waits
+  in reference/review.json with the reason. 11 tests (tests/test_update_daily.py). Reviews: security + correctness, their points applied.
+- Honest limit: a hostile page on a trusted outlet could still steer the model's wording. The laptop runs this job: it needs a git pull there.
+
 ## 2026-11-11 12:30 — Audit (read-only)
 - Audit written to coordination/AUDIT-2026-11-11.md: daily updater failing nightly since 2026-10-25 (claude -p exits 1); site frozen at 37 promises; no other High/Med.
 

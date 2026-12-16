@@ -6,7 +6,8 @@ What it does, once a day:
      Tesla AI and Tesla North America, from news coverage, quoted posts and public mirrors. Nothing is scraped from X directly.
   2. Treats every answer as untrusted data: strict schema, text cleaned, links must be https to a public host, duplicates dropped,
      and the quote must really appear on the cited page (we fetch the page ourselves and check).
-  3. Adds to the LIVE site only: high-confidence PROMISES (source + quote verified + a stated deadline). Everything else
+  3. Adds to the LIVE site only: high-confidence PROMISES from a trusted news outlet (TRUSTED_SOURCES), with the quote on the
+     page word for word, Musk or Tesla named beside it, and a stated deadline. Everything else
      (sketchy claims, status changes, medium/low confidence, unverified quotes) goes to reference/review.json, which is
      gitignored and never published, for a person to approve.
   4. Rebuilds the site, commits and pushes if anything was added. Logs every step (house rules §9) and writes a one-line summary.
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import html
 import ipaddress
 import json
 import os
@@ -44,6 +46,20 @@ DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TOPICS = ["Self-driving", "Robotaxi", "Vehicles", "Robots", "Space", "Safety", "Other"]
 MAX_PAGE = 2_000_000
 CLAUDE_TIMEOUT = 1500
+# A promise goes live with no person looking only when the page is one of these (audit 12-15, A9-15). Anything else
+# waits in reference/review.json. Add a name here only if it is a news outlet or Tesla itself.
+TRUSTED_SOURCES = ("reuters.com", "apnews.com", "bloomberg.com", "cnbc.com", "theverge.com", "techcrunch.com", "electrek.co",
+                   "teslarati.com", "arstechnica.com", "nytimes.com", "wsj.com", "washingtonpost.com", "bbc.com", "bbc.co.uk",
+                   "theguardian.com", "npr.org", "engadget.com", "wired.com", "cnn.com", "forbes.com", "businessinsider.com",
+                   "tesla.com")
+NAMES = ("musk", "tesla")
+# Pages on those hosts that anyone can write on: never enough by themselves.
+USER_WRITTEN_HOSTS = ("forum", "forums", "community", "blogs")
+USER_WRITTEN_PATHS = {"arstechnica.com": ("/civis",), "forbes.com": ("/sites/",), "teslarati.com": ("/forum",),
+                      "tesla.com": ("/forum", "/community"), "businessinsider.com": ("/sites/",)}
+DEADLINE = re.compile(r"\b(20[2-4][0-9]|next (year|month|week|quarter)|this (year|month|week|quarter)|end of|later this|within|"
+                      r"by (january|february|march|april|may|june|july|august|september|october|november|december|then|summer|spring|fall|winter)|"
+                      r"(in|about) (a|one|two|three|four|five|six|[0-9]+) (days?|weeks?|months?|years?))\b", re.I)
 
 
 # ------------------------------------------------------------------ logging (house rules §9)
@@ -100,7 +116,7 @@ def public_https(url):
             ip = ipaddress.ip_address(sa[0])
             if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
                 return False
-    except OSError:
+    except (OSError, ValueError):          # ValueError: a port like 99999
         return False
     return True
 
@@ -130,24 +146,81 @@ class _NoRedirectToPrivate(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def quote_on_page(url, quote):
-    """Fetch the cited page ourselves; the quote's words must really be there (guards against made-up quotes)."""
-    if not public_https(url):
-        return False, "bad url"
+def fetch_page(url):
+    """(address after redirects, page text). Raises on anything that isn't a readable public page."""
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (2weeks-updater)", "Accept": "text/html,*/*"})
-    try:
-        with urllib.request.build_opener(_NoRedirectToPrivate).open(req, timeout=20) as r:
-            raw = r.read(MAX_PAGE)
-    except Exception as exc:
-        return False, f"fetch failed: {type(exc).__name__}"
+    with urllib.request.build_opener(_NoRedirectToPrivate).open(req, timeout=20) as r:
+        raw = r.read(MAX_PAGE)
+        final = r.geturl()
     text = re.sub(r"(?is)<(script|style).*?</\1>", " ", raw.decode("utf-8", "replace"))
     text = re.sub(r"<[^>]+>", " ", text)
-    page = tokens(text.replace("&nbsp;", " ").replace("&amp;", "&").replace("&#8217;", "'").replace("&rsquo;", "'"))
+    return final, html.unescape(text)
+
+
+def quote_on_page(url, quote, page_out=None):
+    """Fetch the cited page ourselves; the quote's words must really be there (guards against made-up quotes).
+    `page_out`, when given, receives the address and text for may_publish_alone()."""
+    if not public_https(url):
+        return False, "bad url"
+    try:
+        final, text = fetch_page(url)
+    except Exception as exc:
+        return False, f"fetch failed: {type(exc).__name__}"
+    if page_out is not None:
+        page_out.update(url=final, text=text)
+    page = tokens(text)
     q = tokens(quote)
     if len(q) < 4:
         return False, "quote too short"
     hit = len(q & page) / len(q)
     return hit >= 0.8, f"{hit:.0%} of the quote's words found"
+
+
+def trusted_host(url):
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
+    path = urllib.parse.urlsplit(url).path.lower()
+    for d in TRUSTED_SOURCES:
+        if host == d or host.endswith("." + d):
+            sub = host[:-len(d)].strip(".").split(".")
+            if any(x in USER_WRITTEN_HOSTS for x in sub):
+                return False
+            return not any(path.startswith(p) for p in USER_WRITTEN_PATHS.get(d, ()))
+    return False
+
+
+def plain_words(s):
+    return " ".join(re.findall(r"[a-z0-9]+", unicodedata.normalize("NFKD", s).lower().replace("\u2019", "").replace("'", "")))
+
+
+def may_publish_alone(source_url, quote, page, claim=""):
+    """Why a verified promise still needs a person, or "" when it may go live by itself: the cited address AND the one
+    it redirected to are trusted outlets (not their forums or contributor pages), the quote is there word for word, is a
+    sentence with a deadline in it, has Musk or Tesla in it or beside it, and the published claim says what is near it."""
+    if not trusted_host(source_url) or not trusted_host(page.get("url", "")):
+        return "source is not on the trusted list"
+    text, q = f" {plain_words(page.get('text', ''))} ", f" {plain_words(quote)} "
+    if len(q.split()) < 8:
+        return "the quote is too short to stand on its own"
+    if not DEADLINE.search(quote):
+        return "the quote has no deadline in it"
+    spots = [m.start() for m in re.finditer(f"(?={re.escape(q)})", text)]
+    if not spots:
+        return "the quote is not on the page word for word"
+    content = {w for w in plain_words(claim).split() if len(w) >= 4}
+    why = "Musk or Tesla is not named next to the quote"
+    for at in spots:                      # a headline copy of the quote mustn't hide the one in the story
+        around = f" {text[max(0, at - 400):at + len(q) + 400]} "
+        if not any(f" {n} " in around or f" {n}s " in around for n in NAMES):
+            continue
+        near = set(around.split())
+        if content and len(content & near) < 0.5 * len(content):
+            why = "the claim says more than the page does near the quote"
+            continue
+        return ""
+    return why
 
 
 # ------------------------------------------------------------------ asking Claude
@@ -261,15 +334,19 @@ def main():
                 dropped["duplicate"] += 1
                 log("item.duplicate", "skipped", claim=it["claim"][:80], of=dup)
                 continue
-            found, why = quote_on_page(it["source_url"], it["quote"])
+            page = {}
+            found, why = quote_on_page(it["source_url"], it["quote"], page)
             it["quote_check"] = why
-            if it["confidence"] == "high" and found:
+            held = may_publish_alone(it["source_url"], it["quote"], page, it["claim"]) if found else why
+            if held:
+                it["held"] = held
+            if it["confidence"] == "high" and found and not held:
                 added.append(it)
                 known.append({"claim": it["claim"], "said": it["said"]})
                 log("item.add", "auto-add", claim=it["claim"][:80], url=it["source_url"], check=why)
             else:
                 queued.append(it)
-                log("item.review", "needs a person", claim=it["claim"][:80], confidence=it["confidence"], check=why)
+                log("item.review", "needs a person", claim=it["claim"][:80], confidence=it["confidence"], check=why, held=held)
         for x in ans["sketchy"][:20]:
             it = common(x, "sketchy")
             if it:
@@ -298,7 +375,7 @@ def main():
             old = (DATA / "promises.json").read_text()
             for it in added:
                 promises.append({"c": it["topic"], "said": it["said"], "where": it["where"], "claim": it["claim"], "due": it["due"],
-                                 "done": None, "s": "pending", "note": it["note"],
+                                 "done": None, "s": "pending", "note": "",      # the model's own sentence never goes live unread
                                  "q": clean(it["claim"], 80), "src": it["source_url"]})
             (DATA / "promises.json").write_text(json.dumps(promises, indent=1, ensure_ascii=False) + "\n")
             b = subprocess.run([sys.executable, str(ROOT / "scripts" / "build.py")], capture_output=True, text=True)
