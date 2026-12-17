@@ -3,7 +3,7 @@
 ## 2026-12-17 09:50 — Standby B (updater on newmini)
 - Updater now runs on newmini (scheduled task, Sonnet). New flags: `--print-prompt` (exact research prompt + lookback), `--findings FILE` (research result, checked by every gate), `--since` (override). A run that lists no sources searched fails and leaves the lookback alone. Commits c1aa884 and 603932f (pushed). Tests: `scripts/test_coverage.py` (7, offline).
 - First real run on newmini with the research of 2026-12-17: 0 added, 1 to review (a Teslarati paraphrase of Musk's FSD v15 point-release timing; not live). Lookback set to 2026-11-17 first, then moved to 2026-12-17. Live site https://purple-daddy.github.io/two-weeks/ answered 200; nothing published.
-- The laptop LaunchAgent is retired (should be unloaded there; not done from here).
+- Laptop job confirmed OFF (among the 14 laptop jobs turned off on 12-07, confirmed by the laptop chat, 12-17). Scheduled task two-weeks-daily runs every day at 05:45.
 
 ## 2026-12-16 08:50 — Lane F9 (audit fix A9-15, Jay's yes 12-16)
 - The daily job published any https page's "promise" once the quote's words appeared somewhere on it. Now it goes live alone only from a
