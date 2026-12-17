@@ -246,8 +246,11 @@ Already on the site (do NOT repeat these; titles only):
 {existing}
 
 Return ONLY one JSON object, no prose, no code fence:
-{{"promises": [...], "sketchy": [...], "status_updates": [...]}}
-If nothing new, return {{"promises": [], "sketchy": [], "status_updates": []}}. Prefer fewer, well-sourced items over many."""
+{{"promises": [...], "sketchy": [...], "status_updates": [...],
+ "checked": {{"sources": [{{"url": "https://...", "what": "the search or the page you read"}}]}}}}
+"checked.sources" lists EVERY https page you searched or opened, with at least one entry. An empty list is a failed run, never
+"nothing new": the run is refused. If nothing new, return {{"promises": [], "sketchy": [], "status_updates": [], "checked": {{"sources": [...]}}}}.
+Prefer fewer, well-sourced items over many."""
 
 
 def ask_claude(prompt, log):
@@ -275,7 +278,21 @@ def parse_answer(text):
     if a < 0 or b <= a:
         raise ValueError("no JSON object in the answer")
     obj = json.loads(text[a:b + 1])
-    return {k: obj.get(k) if isinstance(obj.get(k), list) else [] for k in ("promises", "sketchy", "status_updates")}
+    out = {k: obj.get(k) if isinstance(obj.get(k), list) else [] for k in ("promises", "sketchy", "status_updates")}
+    out["checked"] = obj.get("checked") if isinstance(obj.get("checked"), dict) else {}
+    return out
+
+
+def require_coverage(checked, since, today):
+    """A run that lists no sources searched is a failed run, never a quiet 'nothing new'. Raising here means the
+    lookback (reference/updater-state.json) is not moved, so the next run covers the same days again."""
+    srcs = (checked or {}).get("sources")
+    if not isinstance(srcs, list):
+        srcs = []
+    good = [clean(s.get("url"), 500) for s in srcs[:50] if isinstance(s, dict) and public_https(clean(s.get("url"), 500))]
+    if not good:
+        raise RuntimeError(f"no sources listed as searched (lookback {since} to {today}): failed run, lookback not moved")
+    return good
 
 
 # ------------------------------------------------------------------ the run
@@ -346,7 +363,9 @@ def main():
         else:
             raw = ask_claude(research_prompt(today, since), log)
         ans = parse_answer(raw)
-        log("answer", "parsed", promises=len(ans["promises"]), sketchy=len(ans["sketchy"]), updates=len(ans["status_updates"]))
+        sources_checked = require_coverage(ans["checked"], since, today)
+        log("answer", "parsed", promises=len(ans["promises"]), sketchy=len(ans["sketchy"]), updates=len(ans["status_updates"]),
+            sources=len(sources_checked))
 
         log.state = "checking"
         added, queued, dropped = [], [], {"duplicate": 0, "invalid": 0}
