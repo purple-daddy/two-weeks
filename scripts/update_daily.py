@@ -279,29 +279,72 @@ def parse_answer(text):
 
 
 # ------------------------------------------------------------------ the run
+MAX_FINDINGS = 300_000   # a findings file bigger than this is refused, never parsed
+
+
+def read_findings(path):
+    """Text of a research result made by a scheduled task or by hand. Untrusted: it goes through every check in main()."""
+    p = Path(path)
+    if not p.is_file():
+        raise SystemExit(f"findings file not found: {p}")
+    if p.stat().st_size > MAX_FINDINGS:
+        raise SystemExit(f"findings file is over {MAX_FINDINGS // 1000} KB; refused")
+    try:
+        return p.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise SystemExit("findings file is not UTF-8 text; refused")
+
+
+def lookback(a, today):
+    if a.since:
+        if not valid_date(a.since):
+            raise SystemExit("--since must be YYYY-MM-DD")
+        return a.since
+    try:
+        return json.loads(STATE.read_text()).get("last_ok") or (today - datetime.timedelta(days=3)).isoformat()
+    except (OSError, ValueError):
+        return (today - datetime.timedelta(days=3)).isoformat()
+
+
+def research_prompt(today, since):
+    promises = json.loads((DATA / "promises.json").read_text())
+    sketchy = json.loads((DATA / "sketchy.json").read_text())
+    existing = "\n".join(f"- {e['said']} {e['claim'][:90]}" for e in promises + sketchy)
+    return PROMPT.format(today=today, since=since, topics=", ".join(TOPICS), existing=existing)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--fake-answer")
+    ap.add_argument("--findings", help="a research result (JSON file) to check, instead of asking Claude")
+    ap.add_argument("--print-prompt", action="store_true", help="print the research prompt and lookback, then stop")
+    ap.add_argument("--since", help="YYYY-MM-DD lookback override (default: the last real update)")
     ap.add_argument("--no-push", action="store_true")
     a = ap.parse_args()
-    log = Log()
+    if a.findings and a.fake_answer:
+        ap.error("use --findings or --fake-answer, not both")
     today = datetime.date.today()
+    if a.print_prompt:
+        since = lookback(a, today)
+        print(research_prompt(today, since))
+        print(f"LOOKBACK since: {since}", file=sys.stderr)
+        return 0
+    log = Log()
     summary = ""
     try:
         promises = json.loads((DATA / "promises.json").read_text())
         sketchy = json.loads((DATA / "sketchy.json").read_text())
-        try:
-            since = json.loads(STATE.read_text()).get("last_ok") or (today - datetime.timedelta(days=3)).isoformat()
-        except (OSError, ValueError):
-            since = (today - datetime.timedelta(days=3)).isoformat()
+        since = lookback(a, today)
         log("start", "daily update", since=since, dry_run=a.dry_run, promises=len(promises), sketchy=len(sketchy))
-        log.state = "asking claude"
-        existing_titles = "\n".join(f"- {e['said']} {e['claim'][:90]}" for e in promises + sketchy)
-        if a.fake_answer:
+        log.state = "reading findings" if a.findings else "asking claude"
+        if a.findings:
+            raw = read_findings(a.findings)
+            log("findings", "loaded (research done outside this script)", path=a.findings, chars=len(raw))
+        elif a.fake_answer:
             raw = Path(a.fake_answer).read_text()
         else:
-            raw = ask_claude(PROMPT.format(today=today, since=since, topics=", ".join(TOPICS), existing=existing_titles), log)
+            raw = ask_claude(research_prompt(today, since), log)
         ans = parse_answer(raw)
         log("answer", "parsed", promises=len(ans["promises"]), sketchy=len(ans["sketchy"]), updates=len(ans["status_updates"]))
 
@@ -404,6 +447,9 @@ def main():
         if not a.dry_run:
             STATE.parent.mkdir(exist_ok=True)
             STATE.write_text(json.dumps({"last_ok": today.isoformat()}))
+        if a.dry_run and added:   # show exactly what a real run would publish
+            print(json.dumps([{k: it[k] for k in ("claim", "said", "due", "where", "source_url", "quote", "quote_check")}
+                              for it in added], ensure_ascii=False, indent=1))
         summary = (f"{today} 2 weeks: {len(added)} added{' (live)' if published else ''}, {len(queued)} to review, "
                    f"{dropped['duplicate']} duplicates, {dropped['invalid']} invalid" + (" [dry run]" if a.dry_run else ""))
         log("finish", summary)
